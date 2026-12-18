@@ -202,6 +202,8 @@ single_version_override(
         # TODO: Remove once llvm fixes
         # https://github.com/hermeticbuild/hermetic-llvm/issues/910.
         "//third_party:rules_rs_0.2.6_windows_msvc.patch",
+        # probe only: hermeticbuild/rules_rs#386
+        "//third_party:rules_rs_0.2.6_freebsd_host.patch",
     ],
     version = "0.2.6",
 )
