@@ -1,0 +1,205 @@
+--- a/rs/platforms/triples.bzl
++++ b/rs/platforms/triples.bzl
+@@ -70,6 +70,7 @@
+     "aarch64-pc-windows-msvc",
+     "x86_64-apple-darwin",
+     "aarch64-apple-darwin",
++    "x86_64-unknown-freebsd",
+ ]
+ 
+ # See https://doc.rust-lang.org/beta/rustc/platform-support.html
+--- a/rs/toolchains/declare_rustc_toolchains.bzl
++++ b/rs/toolchains/declare_rustc_toolchains.bzl
+@@ -23,7 +23,7 @@
+ 
+ def _component(component, triple, default):
+     component = component.get(triple) if type(component) == "dict" else component
+-    return component or rust_toolchain_component_label(default)
++    return component or (rust_toolchain_component_label(default) if default else None)
+ 
+ def declare_rustc_toolchains(
+         name,
+@@ -167,6 +167,8 @@
+             visibility = ["//visibility:public"],
+         )
+ 
++        # @llvm has no prebuilt host tools for FreeBSD.
++        has_llvm_tools = exec_triple.system != "freebsd"
+         rust_toolchain_kwargs = dict(
+             rust_doc = _component(rust_doc, triple, rustc_repo_label + "rustdoc"),
+             rustc = _component(rustc, triple, rustc_repo_label + "rustc"),
+@@ -178,9 +180,9 @@
+             dlltool = select({
+                 "@llvm//constraints/windows/abi:gnu": "@llvm//tools:llvm-dlltool",
+                 "//conditions:default": None,
+-            }),
+-            llvm_cov = "@llvm//tools:llvm-cov",
+-            llvm_profdata = "@llvm//tools:llvm-profdata",
++            }) if has_llvm_tools else None,
++            llvm_cov = "@llvm//tools:llvm-cov" if has_llvm_tools else None,
++            llvm_profdata = "@llvm//tools:llvm-profdata" if has_llvm_tools else None,
+             linker = select({
+                 # Bare-metal targets link with the bundled rust-lld, as the Rust target specs do.
+                 # The BPF toolchains below set their own linker.
+@@ -298,21 +300,19 @@
+                 })
+             )
+ 
+-        bpf_linker_label = _component(bpf_linker, triple, "@%s//:%s" % (bpf_linker_repository_name(triple), bpf_linker_binary_name(triple)))
+-        rust_toolchain(
+-            name = rust_toolchain_name + "_bpf",
+-            process_wrapper = "@rules_rust//util/process_wrapper",
+-            rust_std = toolchain_rust_std,
+-            **(rust_toolchain_kwargs | {
+-                # Both branches of the former select held this same label, and
+-                # a select with no default cannot be analyzed for any other
+-                # CPU -- which breaks `bazel cquery` over the generated
+-                # package.  BPF targets are already gated by the toolchain's
+-                # target_settings.
+-                "linker": bpf_linker_label,
+-                "linker_preference": "rust",
+-            })
+-        )
++        bpf_repo = bpf_linker_repository_name(triple)
++        default_bpf_linker = "@%s//:%s" % (bpf_repo, bpf_linker_binary_name(triple)) if bpf_repo else None
++        bpf_linker_label = _component(bpf_linker, triple, default_bpf_linker)
++        if bpf_linker_label:
++            rust_toolchain(
++                name = rust_toolchain_name + "_bpf",
++                process_wrapper = "@rules_rust//util/process_wrapper",
++                rust_std = toolchain_rust_std,
++                **(rust_toolchain_kwargs | {
++                    "linker": bpf_linker_label,
++                    "linker_preference": "rust",
++                })
++            )
+ 
+         for target_kind, bootstrapping in [
+             ("non_bpf", False),
+@@ -321,6 +321,8 @@
+             ("uefi", False),
+             ("uefi", True),
+         ]:
++            if target_kind == "bpf" and not bpf_linker_label:
++                continue
+             bootstrap_suffix = "_bootstrap" if bootstrapping else ""
+             bootstrap_setting = "@rules_rust//rust/private:" + ("bootstrapping" if bootstrapping else "bootstrapped")
+             toolchain_suffix = "_bpf" if target_kind == "bpf" else ("_uefi" if target_kind == "uefi" else "") + bootstrap_suffix
+--- a/rs/toolchains/module_extension.bzl
++++ b/rs/toolchains/module_extension.bzl
+@@ -48,7 +48,10 @@
+     path = "rustc-{}-src".format(version)
+     return iso_date + "/" + path if (iso_date and version in ("beta", "nightly")) else path
+ 
+-def _urls_for_version(version, iso_date, rust_redist_archives):
++def _urls_for_version(version, iso_date, rust_redist_archives, exec_triple = None):
++    # rust-redist publishes the FreeBSD standard library but no FreeBSD host tools.
++    if exec_triple and exec_triple.system == "freebsd":
++        return DEFAULT_STATIC_RUST_URL_TEMPLATES
+     if not iso_date and version in rust_redist_archives:
+         return rust_redist_url_templates(version)
+     return DEFAULT_STATIC_RUST_URL_TEMPLATES
+@@ -60,8 +63,8 @@
+             allow_single_file = True,
+             doc = "Existing Cargo executable for %s %s." % (os, arch),
+         )
+-        for os in ["linux", "macos", "windows"]
+-        for arch in ["amd64", "arm64"]
++        for os in ["freebsd", "linux", "macos", "windows"]
++        for arch in (["amd64"] if os == "freebsd" else ["amd64", "arm64"])
+     },
+ )
+ 
+@@ -272,8 +275,7 @@
+ 
+     pending_downloads = {}
+ 
+-    def _request_archive_sha(suburl, version, iso_date, allow_missing = False):
+-        urls = _urls_for_version(version, iso_date, rust_redist_archives)
++    def _request_archive_sha(suburl, version, urls, allow_missing = False):
+         archive_path = _archive_path(suburl, urls)
+         if archive_path in new_facts:
+             return bool(new_facts[archive_path])
+@@ -281,7 +283,7 @@
+             return True
+ 
+         sha = existing_facts.get(archive_path)
+-        if not iso_date and version in rust_redist_archives:
++        if urls == rust_redist_url_templates(version):
+             archives = rust_redist_archives[version]
+             if archives == None and sha == None:
+                 archives = _read_manifest(version, _request_manifest(version))
+@@ -305,11 +307,15 @@
+         new_facts[archive_path] = sha
+         return bool(sha)
+ 
++    def _tool_urls(tool_name, version, iso_date, target_triple):
++        exec_triple = None if tool_name == "rust-std" else target_triple
++        return _urls_for_version(version, iso_date, rust_redist_archives, exec_triple)
++
+     def _request_sha(tool_name, version, iso_date, target_triple):
+         return _request_archive_sha(
+             produce_tool_suburl(tool_name, target_triple, version, iso_date),
+             version,
+-            iso_date,
++            _tool_urls(tool_name, version, iso_date, target_triple),
+             allow_missing = tool_name == "rust-std",
+         )
+ 
+@@ -335,7 +341,7 @@
+         _request_archive_sha(
+             _rustc_src_tool_suburl(base_version, iso_date),
+             base_version,
+-            iso_date,
++            _urls_for_version(base_version, iso_date, rust_redist_archives),
+         )
+ 
+     for version in rustfmt_versions:
+@@ -365,7 +371,7 @@
+ 
+     def _sha_for(tool_name, version, iso_date, target_triple):
+         suburl = produce_tool_suburl(tool_name, target_triple, version, iso_date)
+-        urls = _urls_for_version(version, iso_date, rust_redist_archives)
++        urls = _tool_urls(tool_name, version, iso_date, target_triple)
+         return new_facts[_archive_path(suburl, urls)]
+ 
+     host_os, host_arch = repo_utils.platform(mctx).split("_", 1)
+@@ -377,9 +383,9 @@
+     for version in all_versions:
+         version_key = sanitize_version(version)
+         base_version, iso_date = parsed_versions[version]
+-        urls = _urls_for_version(base_version, iso_date, rust_redist_archives)
+ 
+         for triple, exec_triple in exec_triples.items():
++            urls = _urls_for_version(base_version, iso_date, rust_redist_archives, exec_triple)
+             triple_suffix = exec_triple.system + "_" + exec_triple.arch
+             rustc_name = "rustc_{}_{}".format(triple_suffix, version_key)
+             rustc_sha = _sha_for("rustc", base_version, iso_date, exec_triple)
+@@ -430,6 +436,7 @@
+                 )
+ 
+         if version in rust_versions:
++            urls = _urls_for_version(base_version, iso_date, rust_redist_archives)
+             for target_triple in stdlib_targets_by_version[version]:
+                 stdlib_repository(
+                     name = "rust_stdlib_{}_{}".format(sanitize_triple(target_triple), version_key),
+@@ -443,9 +450,9 @@
+     for version in rustfmt_versions:
+         version_key = sanitize_version(version)
+         base_version, iso_date = parsed_versions[version]
+-        urls = _urls_for_version(base_version, iso_date, rust_redist_archives)
+ 
+         for triple, exec_triple in exec_triples.items():
++            urls = _urls_for_version(base_version, iso_date, rust_redist_archives, exec_triple)
+             triple_suffix = exec_triple.system + "_" + exec_triple.arch
+ 
+             rustfmt_repository(
+@@ -481,7 +488,7 @@
+                 iso_date = iso_date,
+                 sha256 = _sha_for("rust-analyzer", base_version, iso_date, exec_triple),
+                 rustc_sha256 = _sha_for("rustc", base_version, iso_date, exec_triple),
+-                urls = urls,
++                urls = _urls_for_version(base_version, iso_date, rust_redist_archives, exec_triple),
+             )
+ 
+     host_exe_suffix = ".exe" if host_os == "windows" else ""
