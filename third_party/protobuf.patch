@@ -13,7 +13,7 @@ index 8caf8ce..5c4d694 100644
  
  bazel_dep(name = "rules_ruby", version = "0.20.1", dev_dependency = True)
  
-@@ -193,29 +195,27 @@ rust.toolchain(
+@@ -193,29 +195,29 @@ rust.toolchain(
      versions = ["1.85.0"],
  )
  
@@ -55,6 +55,8 @@ index 8caf8ce..5c4d694 100644
 +        "x86_64-apple-darwin",
 +        "x86_64-pc-windows-msvc",
 +        "x86_64-unknown-linux-gnu",
++        "x86_64-unknown-freebsd",
++        "x86_64-unknown-openbsd",
 +    ],
  )
 -crate.from_specs()
