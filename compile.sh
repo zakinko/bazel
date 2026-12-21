@@ -69,6 +69,19 @@ if [ "${PLATFORM}" = "windows" ]; then
 else
   _BOOTSTRAP_PLATFORM="@platforms//host"
 fi
+# probe only: which part of protobuf's Rust toolchain is incompatible here.
+_run_bootstrapping_bazel cquery \
+  'deps(@com_google_protobuf//rust:proto_rust_upb_toolchain, 3)' \
+  --host_platform="${_BOOTSTRAP_PLATFORM}" \
+  --platforms="${_BOOTSTRAP_PLATFORM}" \
+  --output=starlark \
+  --starlark:expr='"PROBE " + str(target.label) + " " + str(sorted(providers(target).keys()) if providers(target) else None)' \
+  2>&1 | grep -E 'PROBE|ERROR|incompatib' | head -200 || true
+for t in @com_google_protobuf//rust:protobuf_upb @com_google_protobuf//src/google/protobuf/compiler/rust:protoc-gen-rust; do
+  _run_bootstrapping_bazel build --nobuild "$t" \
+    --host_platform="${_BOOTSTRAP_PLATFORM}" \
+    --platforms="${_BOOTSTRAP_PLATFORM}" 2>&1 | grep -iE 'PROBE|ERROR|incompatib|toolchain' | head -40 || true
+done
 bazel_build "src:bazel_nojdk${EXE_EXT}" \
   --action_env=PATH \
   --host_platform="${_BOOTSTRAP_PLATFORM}" \
