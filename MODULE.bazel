@@ -662,6 +662,7 @@ crate.from_cargo(
         "aarch64-unknown-freebsd",
         "aarch64-unknown-openbsd",
         "x86_64-unknown-netbsd",
+        "x86_64-unknown-dragonfly",
     ],
 )
 use_repo(crate, "crates")
